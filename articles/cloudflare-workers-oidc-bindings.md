@@ -9,36 +9,36 @@ publication_name: "mierune"
 
 Cloudflare から Workers 向けの OIDC Bindings（`federated_credentials` / `oidc_tokens`）が発表されました。
 
-公式ブログのタイトルが「You can't leak an OIDC token your Worker never sees: OIDC bindings for Workers」となっていて、要するに「Worker 自身が見ることのないトークンは漏洩させようがない」というコンセプトの機能です。
+公式ブログのタイトルが「You can't leak an OIDC token your Worker never sees: OIDC bindings for Workers」で、そのままなんですが「Worker 自身が見ないトークンなら漏洩させようがないよね」という話です。
 
 https://blog.cloudflare.com/oidc-workers-bindings
 
-Workers から AWS や GCP、Anthropic、OpenAI などの外部サービスを叩くとき、これまでは API キーやシークレットを環境変数に入れて使うのが普通だったと思いますが、それを GitHub Actionsのように OIDC ベースで置き換えられるようになります。
+Workers から AWS や GCP、Anthropic、OpenAI などの外部サービスを叩くとき、これまでは API キーやシークレットを環境変数に入れて使うのが普通だったと思いますが、それを GitHub Actions のように OIDC ベースで置き換えられるようになります。
 
 ## なにが嬉しいのか
 
 これまで Workers から外部のクラウドや AI の API を呼ぶときは、AWS のアクセスキーID・シークレットや `sk-ant-...` のような長期有効な API キーを `wrangler secret` などで登録して、`env.API_KEY` 経由で取り出して使う構成が一般的でした。
 
-ただ、長期のシークレットを環境変数に持つやり方はどうしても管理がつらくなっていきます。ローテーションも面倒ですし、もしアプリケーションのバグでログに出してしまったり、依存している npm パッケージに悪意あるコードが紛れ込んだり、SSRF を踏んだりすると、そのままキーを抜かれてしまいます。
+ただ、長期のシークレットを環境変数に持つやり方はどうしても管理がつらくなっていきます。ローテーションも面倒ですし、アプリのバグでログに出してしまったり、依存している npm パッケージに悪意あるコードが紛れ込んだり、SSRF を踏んだりすると、そのままキーを抜かれてしまいます。
 
-GitHub Actions などのように OIDC で短命なトークンを発行すればいいとなるところですが、普通の OIDC 連携だと Worker のコード内で JWT を受け取ってメモリ上に持つことになります。短命とはいえ、コードからトークンに触れる以上、同じようにログや依存ライブラリ経由で外に抜かれる余地自体は残ってしまいます。
+GitHub Actions のように OIDC で短命なトークンを発行すればいいのでは、となるところですが、普通の OIDC 連携だと Worker のコード内で JWT を受け取ってメモリ上に持つことになります。短命とはいえコードからトークンに触れる以上、ログや依存ライブラリ経由で抜かれる余地自体は残ってしまいます。
 
-今回の Cloudflare のアプローチが面白いのは、外部サービスとのトークン交換やリクエストの署名を Cloudflare の Workers Binding側（すなわちプラットフォーム側）で全部やってしまうところでしょう。
+今回の Cloudflare のやり方が面白いのは、外部サービスとのトークン交換やリクエストの署名を Workers Binding 側（つまりプラットフォーム側）で全部やってしまうところです。
 
-Worker のコードは `env.<BINDING>.fetch()` を呼ぶだけで、生の OIDC トークンもプロバイダーから返ってくる一時認証情報も、Worker には一切入ってきません。まさに「Worker 自身が見ることのないトークンは漏洩させようがない」というタイトル通りの仕組みですね。
+Worker のコードは `env.<BINDING>.fetch()` を呼ぶだけで、生の OIDC トークンもプロバイダーから返ってくる一時認証情報も Worker 側には一切入ってきません。
 
 ## 2つの Binding の使い分け
 
-今回用意されている Binding は、用途に応じて次の2種類に分かれています。
+今回用意されている Binding は次の2種類です。
 
 | Binding | 対象サービス | 使い方 | トークンを Worker コードが見るか |
 | --- | --- | --- | --- |
 | `federated_credentials` | AWS / GCP / Anthropic / OpenAI | `env.<BINDING>.fetch(...)` | 見ない（ランタイム側で交換・付与） |
 | `oidc_tokens` | 独自バックエンド / Azure / Vault / Kubernetes など | `await env.<BINDING>.getToken()` | 見る（取得した JWT を自分で渡す） |
 
-対応しているメジャーなプロバイダー（AWS・GCP・Anthropic・OpenAI）を使う場合は、トークンがコードに触れない `federated_credentials` を使うのが推奨されています。
+AWS・GCP・Anthropic・OpenAI といった対応プロバイダーを使う場合は、トークンがコードに触れない `federated_credentials` を使うのが推奨されています。
 
-それ以外の独自 API や、まだ組み込み対応していないサービスにつなぎたいときに `oidc_tokens` を使う、という棲み分けですね。
+それ以外の独自 API や未対応のサービスにつなぎたいときは `oidc_tokens` を使う形になります。
 
 ## `federated_credentials` で外部サービスを叩く
 
@@ -152,19 +152,19 @@ export default defineConfig({
 }
 ```
 
-### 勝手に別のホストへ送られないためのガードレール
+### 別のホストに送られない仕組み
 
-`env.<BINDING>.fetch()` に任意の URL を渡せるとなると、「攻撃者が自分のサーバーの URL を渡して認証ヘッダ付きの通信を受け取ればトークン抜けるのでは？」と一瞬思いますが、そこはちゃんと Binding 側で塞がれています。
+`env.<BINDING>.fetch()` に好きな URL を渡せるなら「攻撃者が自分のサーバーの URL を渡せば認証ヘッダ付きのリクエストを受け取ってトークンを抜けるのでは？」と一瞬思いますが、そこはちゃんと Binding 側で制限がかかっています。
 
-たとえば AWS の Binding だと、以下のような制限が入ります。
+たとえば AWS の Binding だと、次のような制限があります。
 
-- 送信先が HTTPS の `*.amazonaws.com`、`*.api.aws`、`*.on.aws` に限定される
-- `sts` や `sts-fips` のホストへのリクエストはブロックされる（Worker のコードから別ロールを引き受け直したり、生の認証情報を発行したりできないようにするため）
-- 呼び出し元のコードが付けた認証・署名ヘッダは無視され、Binding 側で取得した一時認証情報を使って SigV4 で署名し直される
+- 送信先は HTTPS の `*.amazonaws.com`、`*.api.aws`、`*.on.aws` のみ
+- `sts` や `sts-fips` へのリクエストはブロックされる（別のロールを引き受け直したり、生の認証情報を発行したりできないようにするため）
+- コード側で付けた認証・署名ヘッダは無視され、Binding 側で取得した一時認証情報で SigV4 に署名し直される
 
-GCP で `targetUrl` を指定した場合も、その対象 URL へのリクエストに限定されます。
+GCP で `targetUrl` を指定した場合も、その URL へのリクエストしか送れません。
 
-このあたりがプラットフォーム側で強制されているおかげで、Worker のコードが多少危うくても認証情報そのものを抜かれたり、想定外のホストへ署名付きリクエストを送られたりしにくくなっているわけですね。
+この辺りがプラットフォーム側で止めてくれるので、仮に SSRF っぽい挙動を踏んでも認証情報自体は抜けにくくなっています。
 
 ## 独自バックエンドや未対応サービス向けの `oidc_tokens`
 
@@ -234,28 +234,25 @@ https://developers.cloudflare.com/workers/runtime-apis/bindings/oidc-tokens/
 
 ## 実際に AWS Lambda と連携して試してみる
 
-せっかくなので、Cloudflare Workers から `AWS_IAM` 認証を付けた AWS Lambda を、静的なアクセスキーなしで実際に叩いてみました。
+Cloudflare Workers から `AWS_IAM` 認証を付けた AWS Lambda を、アクセスキーなしで実際に叩いてみました。
 
 今回使った CloudFormation テンプレートと Workers 側のコードは以下のリポジトリに置いてありますので、全体のコードを見たいかたはこちらからどうぞ！
 
 https://github.com/NEKOYASAN/oidc-workers-aws-lambda-example
 
-Workers 側は `cf` CLI と `cloudflare.config.ts` を使って構成しています。試した構成はざっくり以下のような感じです。
+Workers 側は `cf` CLI と `cloudflare.config.ts` で組んで、AWS 側は CloudFormation で Cloudflare 用の OIDC Provider・IAM Role・`AWS_IAM` 認証の Lambda Function URL・Node.js 22 の Lambda 関数を作っています。
 
-- Cloudflare Workers 側：`bindings.federatedCredential`（`provider: "aws"`）を設定した Worker
-- AWS 側：Cloudflare 用の OIDC Provider、IAM Role、`AWS_IAM` 認証の Lambda Function URL、Node.js 22 の Lambda 関数（CloudFormation でデプロイ）
+比較しやすいように、Worker には次の3つのパスを生やしました。
 
-比較しやすいように、Worker には以下の3つのエンドポイントを用意しました。
+- `/function-url` (`env.AWS.fetch()` で Lambda Function URL の `*.on.aws` を叩く)
+- `/invoke-api` (`env.AWS.fetch()` で Lambda Invoke API の `lambda.<region>.amazonaws.com` を叩く)
+- `/unauthenticated` (普通の `fetch()` で Function URL を叩く。403 になるはず)
 
-- `GET /function-url`：`env.AWS.fetch()` で Lambda Function URL（`*.on.aws`）を叩く
-- `GET /invoke-api`：`env.AWS.fetch()` で Lambda Invoke API（`lambda.<region>.amazonaws.com`）を叩く
-- `GET /unauthenticated`：普通の `fetch()` で Function URL を叩く（IAM 認証が効いていれば 403 になるはず）
+### 1. 先に Worker を仮デプロイして Worker ID を取る
 
-### 1. 先に Worker を仮デプロイして Worker ID を確認する
+AWS 側の IAM Role の Trust Policy に `worker:<WORKER_ID>` を書く必要があるんですが、Worker ID は初回デプロイ時に決まります。なので最初は `AWS` Binding なしの状態で1回だけ `cf deploy` しておきます。
 
-AWS 側の IAM Role の Trust Policy に `worker:<WORKER_ID>` を書く必要があるのですが、Worker ID は初回デプロイ時に採番されます。なので、最初は `AWS` Binding をまだ付けない状態で1回だけ `cf deploy` しておきます。
-
-デプロイ後、`cf workers get` と `cf accounts list` で Worker ID と Cloudflare の Account ID を確認できます。
+デプロイできたら、`cf workers get` と `cf accounts list` で Worker ID と Cloudflare の Account ID を確認します。
 
 ```shell:Terminal
 $ pnpm run deploy
@@ -306,9 +303,9 @@ IAM Role の Trust Policy はこんな感じです。
 }
 ```
 
-`oidc_tokens` 用とは別で末尾に `/federated` が付く点と、`Bool` 条件に `sts:RoleAuthorizedByIdp: "true"` を入れるのがポイントですね。
+`oidc_tokens` 用の Issuer とは別で末尾に `/federated` が付くのと、`Bool` 条件に `sts:RoleAuthorizedByIdp: "true"` を入れるのがハマりやすいところですかね。
 
-権限ポリシーには対象の Lambda ARN に対して `lambda:InvokeFunctionUrl` と `lambda:InvokeFunction` を付与し、Lambda 側では Function URL 経由で来たときに `event.requestContext.authorizer.iam` をそのまま JSON で返すようにしておきました。
+権限ポリシーには対象の Lambda ARN に対して `lambda:InvokeFunctionUrl` と `lambda:InvokeFunction` を付けてあります。Lambda 側では、Function URL 経由で来たときに `event.requestContext.authorizer.iam` をそのまま JSON で返すようにして、どの IAM Role として認証されたか見えるようにしました。
 
 ### 3. `cloudflare.config.ts` に Binding を足して再デプロイする
 
@@ -389,11 +386,11 @@ $ cf deploy
 ◆  Deploy complete
 ```
 
-### 4. 実際にリクエストを投げて確認する
+### 4. 叩いてみる
 
-デプロイされた Worker に対してそれぞれのエンドポイントを `curl` で叩いてみます。
+デプロイできたので、それぞれのパスを `curl` で叩いて確認します。
 
-まず、Binding 経由で Lambda Function URL を叩く `/function-url` です。
+`/function-url` を叩くとこんな感じで返ってきました。
 
 ```shell:Terminal
 $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/function-url" | jq
@@ -424,11 +421,11 @@ $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/function-url" | jq
 }
 ```
 
-ちゃんと通りました！
+ちゃんと通ってますね！
 
-返ってきた `iamAuthorizer` を見ると、`accessKey` が `ASIA...` 始まり（STS の一時認証情報）になっていて、`userArn` のセッション名も自動で `worker-<WORKER_ID>` になっています。CloudTrail などの監査ログ上でも「どの Worker から引き受けられたのか」がそのまま追えそうでいいですね。
+`iamAuthorizer` を見ると `accessKey` が `ASIA...`（STS の一時認証情報）になっていて、`userArn` のセッション名も自動で `worker-<WORKER_ID>` が付いていました。CloudTrail とかで見てもどの Worker から叩かれたか分かりやすそうですね。
 
-続いて、Function URL ではなく Lambda Invoke API（`https://lambda.ap-northeast-1.amazonaws.com/2015-03-31/functions/cf-oidc-demo-lambda/invocations`）を叩く `/invoke-api` も試してみます。
+Function URL を使わずに Lambda Invoke API（`https://lambda.ap-northeast-1.amazonaws.com/2015-03-31/functions/cf-oidc-demo-lambda/invocations`）を叩く `/invoke-api` も試してみます。
 
 ```shell:Terminal
 $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/invoke-api" | jq
@@ -445,9 +442,9 @@ $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/invoke-api" | jq
 }
 ```
 
-こちらも問題なく通りました。
+こちらも普通に通りますね。
 
-最後に比較用として、普通の `fetch()` で同じ Lambda Function URL を叩く `/unauthenticated` です。
+一応比較用に、普通の `fetch()` で同じ Function URL を叩く `/unauthenticated` も確認しておきます。
 
 ```shell:Terminal
 $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/unauthenticated" | jq
@@ -458,27 +455,23 @@ $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/unauthenticated" |
 }
 ```
 
-認証なしだとしっかり `403 Forbidden` で弾かれます。静的なキーを1つも持たずに、`env.AWS.fetch()` を呼ぶだけで IAM 認証付きの Lambda を叩けるのはかなり体験がいいですね...
+認証なしだとちゃんと `403 Forbidden` で弾かれました。アクセスキーを1個も入れずに IAM 認証の Lambda が叩けるの、普通にかなり楽ですね...
 
-## 現時点で気をつけておきたいところ
+## 気になるところ・制限など
 
-便利そうな機能ですが、まだ Beta ということもあっていくつか気になるところもあります。
+まだ Beta ということもあって、`federated_credentials` は今のところ `cf dev` や Wrangler のローカル開発では動かないようです。動作確認をしたいときは Preview 環境にデプロイするか、ローカルではモックに差し替える形になりそうですね。ここが開発時に面倒なケースは割とありそうなので、ローカル対応には期待したいところですね...
 
-一番大きいのは、現時点では `federated_credentials` が `cf dev` や Wrangler のローカル開発環境でまだ使えない点です。動作確認をするときは Preview 環境へデプロイするか、ローカルではモックに差し替えておく必要がありそうです。ここがネックになるケースは割と多そうなので、ローカル対応には期待したいですね...
-
-なお、料金については OIDC / Federated Credentials の Binding 利用自体に追加課金はなく、通常の Workers の利用料金（リクエスト数や CPU 時間など）の範囲で使えるとのことです。
+料金については OIDC / Federated Credentials の Binding 利用自体に追加課金はなく、通常の Workers の利用料金（リクエスト数や CPU 時間など）の中で使えるようです。
 
 ## おわりに
 
 Cloudflare Workers の OIDC Bindings について調べて、実際に AWS Lambda とつないで動かしてみました。
 
-Workers は KV や D1、R2 など Cloudflare 内のサービスなら Binding だけでキーレスに完結するのが楽なところでしたが、外部の AWS や AI プロバイダーを叩くところだけはどうしても API キー管理が残ってしまっていました。
+Workers は KV や D1、R2 など Cloudflare 内のサービスなら Binding だけで完結するのが楽だったんですが、AWS や Google Cloud を叩くところだけはどうしても API キー管理が残ってしまっていました。
 
-そこを `federated_credentials` で同じ Binding の仕組みに寄せて、しかも Worker のコード側にトークンを見せない設計にしてきているのは、かなり Cloudflare らしくていいなと感じます。シークレットのローテーションや管理の手間が減るだけでもありがたいですしね。
+そこも同じ Binding の仕組みに寄せて、しかも Worker のコード側にトークンを見せない作りになっているのはすごくいいですね。特に Container だとちょっとやりづらく、 Lambda / Cloud Run を使いたいケースなんかではとても嬉しい感じですね。
 
-特に Container だとちょっとやりづらく、 Lambda / Cloud Run を使いたいケースなんかではとても嬉しい感じですね。
-
-ローカル開発まわりの体験がどう整っていくかは少し気になりますが、Workers から AWS や Google Cloud などを叩く構成を組むときは使ってみようかなと思っています！
+ローカル開発の対応はもう少し待ちたいところですが、Workers から AWS や Google Cloud を叩く構成を組むときは使ってみようかなと思っています！
 
 ## 参考
 

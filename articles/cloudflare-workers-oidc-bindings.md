@@ -57,6 +57,26 @@ Worker のコードは `env.<BINDING>.fetch()` を呼ぶだけで、生の OIDC 
 
 AWS の場合は、引き受ける IAM Role の ARN とリージョンを指定します。
 
+```ts:cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "my-worker",
+    entrypoint,
+    compatibilityDate: "2026-12-16",
+    env: {
+      ORDERS_AWS: bindings.federatedCredential({
+        provider: "aws",
+        roleArn: "arn:aws:iam::123456789012:role/orders-worker",
+        region: "eu-west-1",
+      }),
+    },
+  },
+});
+```
+
 ```json:wrangler.jsonc
 {
   "name": "my-worker",
@@ -94,10 +114,33 @@ https://developers.cloudflare.com/workers/configuration/federated-credentials-oi
 
 ### Google Cloud
 
-Google Cloud（`provider: "gcp"`）も Workload Identity Federation に対応していて、`service_account` と `target_url` を指定することで、プライベートな Cloud Run サービスにサービスアカウントの ID トークンで認証してリクエストを送る、といった構成も組めます。
+Google Cloud（`provider: "gcp"`）も Workload Identity Federation に対応していて、`serviceAccount` と `targetUrl` を指定することで、プライベートな Cloud Run サービスにサービスアカウントの ID トークンで認証してリクエストを送る、といった構成も組めます。
+
+```ts:cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "my-worker",
+    entrypoint,
+    compatibilityDate: "2026-12-16",
+    env: {
+      ORDERS_GCP: bindings.federatedCredential({
+        provider: "gcp",
+        serviceAccount: "my-service-account@my-project.iam.gserviceaccount.com",
+        targetUrl: "https://my-cloud-run-service-xyz.a.run.app",
+      }),
+    },
+  },
+});
+```
 
 ```json:wrangler.jsonc
 {
+  "name": "my-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
   "federated_credentials": [
     {
       "binding": "ORDERS_GCP",
@@ -119,13 +162,31 @@ Google Cloud（`provider: "gcp"`）も Workload Identity Federation に対応し
 - `sts` や `sts-fips` のホストへのリクエストはブロックされる（Worker のコードから別ロールを引き受け直したり、生の認証情報を発行したりできないようにするため）
 - 呼び出し元のコードが付けた認証・署名ヘッダは無視され、Binding 側で取得した一時認証情報を使って SigV4 で署名し直される
 
-GCP で `target_url` を指定した場合も、その対象 URL へのリクエストに限定されます。
+GCP で `targetUrl` を指定した場合も、その対象 URL へのリクエストに限定されます。
 
 このあたりがプラットフォーム側で強制されているおかげで、Worker のコードが多少危うくても認証情報そのものを抜かれたり、想定外のホストへ署名付きリクエストを送られたりしにくくなっているわけですね。
 
 ## 独自バックエンドや未対応サービス向けの `oidc_tokens`
 
 自前の API サーバーや、Microsoft Azure・HashiCorp Vault・Kubernetes のように `federated_credentials` の組み込みプロバイダーに入っていないサービスへ接続したい場合は、`oidc_tokens` を使います。
+
+```ts:cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "my-worker",
+    entrypoint,
+    compatibilityDate: "2026-12-16",
+    env: {
+      API_TOKEN: bindings.oidcToken({
+        audience: "https://api.example.com",
+      }),
+    },
+  },
+});
+```
 
 ```json:wrangler.jsonc
 {
@@ -403,7 +464,7 @@ $ curl -s "https://oidc-aws-lambda-demo.nekoyasan.workers.dev/unauthenticated" |
 
 便利そうな機能ですが、まだ Beta ということもあっていくつか気になるところもあります。
 
-一番大きいのは、現時点では `federated_credentials` が Wrangler のローカル開発環境でまだ使えない点です。動作確認をするときは Preview 環境へデプロイするか、ローカルではモックに差し替えておく必要がありそうです。ここがネックになるケースは割と多そうなので、ローカル対応には期待したいですね...
+一番大きいのは、現時点では `federated_credentials` が `cf dev` や Wrangler のローカル開発環境でまだ使えない点です。動作確認をするときは Preview 環境へデプロイするか、ローカルではモックに差し替えておく必要がありそうです。ここがネックになるケースは割と多そうなので、ローカル対応には期待したいですね...
 
 なお、料金については OIDC / Federated Credentials の Binding 利用自体に追加課金はなく、通常の Workers の利用料金（リクエスト数や CPU 時間など）の範囲で使えるとのことです。
 
